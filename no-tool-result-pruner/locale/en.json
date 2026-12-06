@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Preserve prompt caching",
+    "description": "Disables in-place tool-result pruning in the Standard, PTC, and Cordis presets to keep the prompt cache stable. Regular compaction remains enabled."
+  }
+}

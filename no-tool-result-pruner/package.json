@@ -1,0 +1,10 @@
+{
+  "name": "@local/dsh-no-tool-result-pruner",
+  "version": "1.0.0",
+  "description": "Disables in-place tool-result pruning in agent presets to preserve prompt caching",
+  "private": true,
+  "type": "module",
+  "exports": { "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "files": ["cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
