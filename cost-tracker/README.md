@@ -22,7 +22,7 @@ Requires Python 3.11+ with the Windows `py` launcher and the official K SDK whee
 
 Then expand **Latest run → K token settings** in the local Harness app. Paste the K API token into the masked **Primary** field, save, and optionally add a secondary account. Use **Refresh quota** to check the selected account immediately. If the Python worker was already attempted before setup, restart Harness. Tokens are protected under the current Windows user; do not copy vaults across machines. Existing local development installations may need to enter their tokens again.
 
-`get_k_budget` reports the monitored account's daily spend, limit, remaining balance and refill time. Agents share the provider limit when they use the same account. Automatic notices are appended to an agent's newest input at $1, $2, $4, $5, $7, $8 and $9; they do not rewrite the earlier prompt. Quota reads do not perform inference. Account selection is for monitoring, not provider switching.
+`get_k_budget` returns just daily spend / daily limit, for example `$9.46/$10.00`. Agents share the provider limit when they use the same account. Automatic notices are appended to an agent's newest input at $1, $2, $4, $5, $7, $8 and $9; they do not rewrite the earlier prompt. Quota reads do not perform inference. Account selection is for monitoring, not provider switching.
 
 ## Optional: request-cost receipts and Cost Guard
 

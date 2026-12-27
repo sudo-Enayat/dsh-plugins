@@ -9,7 +9,7 @@ function state(used) {
 test('per-agent notices combine jumps, honor refills, and warn only at nine', () => {
   const h = new Map();
   const read = n => notice(h, daily(state(n)));
-  assert.match(read(0), /share one daily budget/);
+  assert.match(read(0), /your compute budget: at most \$10 per day.*You and your subagents share it/);
   assert.equal(read(.999), '');
   assert.match(read(1), /reached \$1:/);
   assert.match(read(8.996), /\$2, \$4, \$5, \$7, \$8:/);
@@ -26,8 +26,7 @@ test('tool is read-only; admitted tail preserves request flags, independent chil
   const ctx = {tools:{register(t){tool=t;}},on(event, cb){if(event==='agent/assistant-stream')stream=cb;else listener=cb;},effect(){},inject(){}};
   registerBudget(ctx,{request:async ({action})=>{assert.ok(['check','status'].includes(action));return state(9.6);}});
   const result = await tool.execute({action:'reveal'});
-  assert.equal(JSON.parse(result).used,9.6);
-  assert.doesNotMatch(result,/never/);
+  assert.equal(result, '$9.60/$10.00');
   const agent = {};
   const decision = {kind:'enter',startsRequestSeries:true,messages:Object.freeze([{id:'original'}])};
   const run = a => listener({agent:a, signal:AbortSignal.timeout(1000)},async()=>decision);
@@ -49,7 +48,7 @@ test('new agents learn the tool and delegation even when quota lookup fails', as
     const run = () => hooks['agent/pre-step']({agent,step:1,signal:new AbortController().signal},async()=>input);
     const text = (await run()).messages.at(-1).content[0].text;
     assert.match(text,/get_k_budget\(\)/);
-    assert.match(text,/cheaper capable subagent/);
+    assert.match(text,/Subagents are much cheaper to run.*large file reads/);
     hooks['agent/assistant-stream']({agent,frame:{type:'start'}});
     assert.equal(await run(),input);
   }
