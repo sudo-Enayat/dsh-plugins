@@ -4,9 +4,107 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'local-model-costs';
-    const en = { costs: 'Costs (USD)', session: 'Session', turn: 'Latest turn', total: 'Session total', history: 'Per-turn costs', turnLabel: 'Turn', requests: 'requests', empty: 'No recorded turns yet.' };
-    const zh = { costs: '费用（美元）', session: '会话', turn: '最近一轮', total: '会话总费用', history: '每轮费用', turnLabel: '轮次', requests: '次请求', empty: '暂无已记录轮次。' };
+    const en = {
+      costs: 'Costs (USD)', recorded: 'Recorded costs (USD)', session: 'Session', turn: 'Latest run',
+      total: 'Session total', history: 'Per-turn costs', turnLabel: 'Turn', requests: 'requests', empty: 'No recorded turns yet.',
+      kDaily: 'K daily', quota: 'Official K daily quota (USD)', spent: 'Spent', limit: 'Limit', remaining: 'Remaining',
+      primary: 'Primary', secondary: 'Secondary', saved: 'Token saved', notSaved: 'No token saved', monitoring: 'Monitoring',
+      checked: 'Last checked', refills: 'Refills', unavailable: 'Daily quota unavailable.', stale: 'Daily quota is out of date.',
+      quotaLoading: 'Loading quota status…', quotaSetup: 'Save a token for the monitored account to see official quota.',
+      localOnly: 'K quota and token settings are only available in the local Harness app or a loopback browser.',
+      kSettings: 'K token settings',
+      token: 'K token', save: 'Save', forget: 'Forget', switchAccount: 'Monitor this account', refresh: 'Refresh quota', retry: 'Retry status',
+      statusError: 'Could not load K quota status.', saveError: 'Could not save the K token.',
+      forgetError: 'Could not forget the K token.', selectError: 'Could not switch the monitored account.', refreshError: 'Could not refresh K quota.',
+    };
+    const zh = {
+      costs: '费用（美元）', recorded: '已记录费用（美元）', session: '会话', turn: '最近运行',
+      total: '会话总费用', history: '每轮费用', turnLabel: '轮次', requests: '次请求', empty: '暂无已记录轮次。',
+      kDaily: 'K 每日额度', quota: 'K 官方每日额度（美元）', spent: '已用', limit: '限额', remaining: '剩余',
+      primary: '主账号', secondary: '备用账号', saved: '已保存令牌', notSaved: '未保存令牌', monitoring: '正在监控',
+      checked: '上次检查', refills: '重置时间', unavailable: '无法获取每日额度。', stale: '每日额度数据已过期。',
+      quotaLoading: '正在加载额度状态…', quotaSetup: '请为受监控的账号保存令牌以查看官方额度。',
+      localOnly: 'K 额度和令牌设置仅在本地 Harness 应用或通过回环地址访问的浏览器中可用。',
+      kSettings: 'K 令牌设置',
+      token: 'K 令牌', save: '保存', forget: '忘记令牌', switchAccount: '监控此账号', refresh: '刷新额度', retry: '重试',
+      statusError: '无法加载 K 额度状态。', saveError: '无法保存 K 令牌。',
+      forgetError: '无法忘记 K 令牌。', selectError: '无法切换受监控的账号。', refreshError: '无法刷新 K 额度。',
+    };
     const money = (value, digits = 6) => '$' + (value ?? 0).toFixed(digits);
+    const quotaMoney = value => Number.isFinite(value)
+      ? value.toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 }) : '—';
+    const time = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : null;
+    const accounts = ['primary', 'secondary'];
+    const { protocol, host, hostname } = window.location;
+    const local = (protocol === 'dsh-app:' && host === 'app') ||
+      ((protocol === 'http:' || protocol === 'https:') && (['localhost', '[::1]'].includes(hostname) || /^127(?:\.\d{1,3}){3}$/.test(hostname)));
+    async function quotaRequest(action, payload, signal) {
+      const response = await fetch('/api/model-cost-quota', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+        headers: { 'Content-Type': 'application/json', 'X-Model-Cost-Quota-Request': '1' },
+        body: JSON.stringify({ action, ...payload }),
+      });
+      const body = await response.json();
+      if (!response.ok || body?.error || !accounts.includes(body?.result?.active) || !body.result.accounts) {
+        throw new Error('K quota request failed');
+      }
+      return body.result;
+    }
+    function useKQuota() {
+      const [state, setState] = React.useState(null);
+      const [statusFailed, setStatusFailed] = React.useState(false);
+      const [actionError, setActionError] = React.useState(null);
+      const [pending, setPending] = React.useState(false);
+      const request = React.useRef(null);
+      const run = React.useCallback(async (action, payload) => {
+        const isStatus = action === 'status';
+        if (!local || request.current && (isStatus || request.current.action !== 'status')) return;
+        request.current?.controller.abort(); // A user action takes precedence over a background read.
+        const controller = new AbortController();
+        request.current = { action, controller };
+        if (!isStatus) {
+          setPending(true);
+          setActionError(null);
+        }
+        try {
+          const result = await quotaRequest(action, payload, controller.signal);
+          if (controller.signal.aborted) return;
+          setState(result);
+          setStatusFailed(false);
+        } catch {
+          if (controller.signal.aborted) return;
+          if (isStatus) setStatusFailed(true);
+          else setActionError(`${action}Error`); // Never render raw response text from token operations.
+        } finally {
+          if (request.current?.controller === controller) request.current = null;
+          if (!isStatus && !controller.signal.aborted) setPending(false);
+        }
+      }, []);
+      React.useEffect(() => {
+        if (!local) return;
+        let interval;
+        const poll = () => { if (document.visibilityState === 'visible') void run('status'); };
+        const onVisibilityChange = () => {
+          clearInterval(interval);
+          if (document.visibilityState === 'visible') {
+            poll();
+            interval = setInterval(poll, 20000);
+          } else if (request.current?.action === 'status') {
+            request.current.controller.abort();
+            request.current = null;
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        onVisibilityChange();
+        return () => {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+          clearInterval(interval);
+          request.current?.controller.abort();
+          request.current = null;
+        };
+      }, [run]);
+      return { state, statusFailed, actionError, pending, run };
+    }
     const css = `
       .local-costs{position:relative;flex:none;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;font-family:inherit;font-weight:400;font-variant-numeric:tabular-nums}
       .local-costs>summary{cursor:pointer;list-style:none;padding:1px 8px;border-radius:6px;white-space:nowrap;color:inherit;font:inherit}
@@ -19,13 +117,97 @@ window.__ModuleLoader__.load({
       .local-costs-row strong{font-weight:500;color:var(--dsw-alias-label-primary)}
       .local-costs-panel hr{border:0;border-top:1px solid var(--dsw-alias-border-l1);margin:10px 0}
       .local-costs-turns{max-height:200px;overflow:auto}
+      .local-costs-panel p{margin:4px 0}
+      .local-costs-settings>summary{cursor:pointer;color:var(--dsw-alias-label-primary)}
+      .local-costs-settings fieldset{min-width:0;margin:8px 0 0;padding:7px 8px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+      .local-costs-settings legend{padding:0 4px;color:var(--dsw-alias-label-primary)}
+      .local-costs-controls{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+      .local-costs-panel button,.local-costs-settings input{font:inherit;color:inherit;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:2px 7px;background:var(--dsw-alias-bg-layer-1)}
+      .local-costs-settings input{flex:1;min-width:0}
+      .local-costs-panel button:enabled{cursor:pointer}
+      .local-costs-panel button:hover:enabled{background:var(--dsw-alias-bg-layer-2)}
+      .local-costs-panel :focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+      .local-costs-panel button:disabled{opacity:.6}
+      @media(max-width:620px){.local-costs>summary{white-space:normal}.local-costs-summary-part{display:inline-block}}
     `;
+    function AccountSettings({ id, configured, active, pending, run, t }) {
+      const password = React.useRef(null);
+      const save = () => {
+        const input = password.current;
+        if (!input.reportValidity()) return;
+        const token = input.value.trim();
+        input.value = '';
+        if (token) void run('save', { account: id, token });
+      };
+      return h('fieldset', { disabled: pending },
+        h('legend', null, t(id)),
+        h('p', null, `${t(configured ? 'saved' : 'notSaved')}${active ? ` · ${t('monitoring')}` : ''}`),
+        h('div', { className: 'local-costs-controls' },
+          h('input', { ref: password, type: 'password', required: true, autoComplete: 'new-password', spellCheck: false,
+            'aria-label': `${t(id)} · ${t('token')}`, placeholder: t('token'),
+            onKeyDown: event => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              save();
+            } }),
+          h('button', { type: 'button', onClick: save }, t('save')),
+        ),
+        configured && h('div', { className: 'local-costs-controls' },
+          !active && h('button', { type: 'button', onClick: () => run('select', { account: id }) }, t('switchAccount')),
+          h('button', { type: 'button', onClick: () => run('forget', { account: id }) }, t('forget')),
+        ),
+      );
+    }
+    function KQuota({ quota, t }) {
+      const { state, statusFailed, actionError, pending, run } = quota;
+      const [settingsOpen, setSettingsOpen] = React.useState(false);
+      const active = state?.active;
+      const account = state?.accounts?.[active];
+      const daily = dailyQuota(quota);
+      const checked = time(account?.checkedAt);
+      const refill = time(daily?.refillAt);
+      const metrics = [['spent', daily?.used], ['limit', daily?.total], ['remaining', daily?.remaining]];
+      const status = !local ? 'localOnly' : statusFailed ? 'statusError' : !state ? 'quotaLoading' :
+        !account?.configured ? 'quotaSetup' : account.stale ? 'stale' : !daily ? 'unavailable' : null;
+      return h('section', { 'aria-label': t('quota'), 'aria-busy': pending },
+        h('h3', null, t('quota')),
+        account?.configured && h('p', null, `${t('monitoring')}: ${t(active)}`),
+        daily && metrics.map(([key, value]) => h('div', { key, className: 'local-costs-row' },
+          h('span', null, t(key)), h('strong', null, quotaMoney(value)),
+        )),
+        status && h('p', null, t(status)),
+        checked && h('p', null, `${t('checked')}: ${checked}`),
+        refill && h('p', null, `${t('refills')}: ${refill}`),
+        actionError && h('p', { role: 'alert' }, t(actionError)),
+        local && (statusFailed || account?.configured) && h('div', { className: 'local-costs-controls' },
+          statusFailed && h('button', { type: 'button', disabled: pending, onClick: () => run('status') }, t('retry')),
+          account?.configured && h('button', { type: 'button', disabled: pending, onClick: () => run('refresh', { account: active }) }, t('refresh')),
+        ),
+        local && state && h('details', { className: 'local-costs-settings', onToggle: event => setSettingsOpen(event.currentTarget.open) },
+          h('summary', null, t('kSettings')),
+          settingsOpen && accounts.map(id => h(AccountSettings, { key: id, id, configured: state.accounts[id]?.configured, active: active === id, pending, run, t })),
+        ),
+      );
+    }
+    function dailyQuota({ state, statusFailed }) {
+      const account = state?.accounts?.[state.active];
+      return !statusFailed && account?.configured && !account.stale ? account.quota?.find(item => item.period === 'Daily') : null;
+    }
     function Costs({ useProjection, t }) {
       const state = useProjection('localModelCosts');
+      const quota = useKQuota();
+      const daily = dailyQuota(quota);
+      const [open, setOpen] = React.useState(false);
       const ref = React.useRef(null);
       React.useEffect(() => {
         const dismiss = event => {
-          if (ref.current && (event.key === 'Escape' || event.type === 'pointerdown' && !ref.current.contains(event.target))) ref.current.open = false;
+          const details = ref.current;
+          if (!details?.open) return;
+          if (event.key === 'Escape' || event.type === 'pointerdown' && !details.contains(event.target)) {
+            details.open = false;
+            if (event.key === 'Escape' && details.contains(document.activeElement)) details.querySelector('summary')?.focus();
+          }
         };
         document.addEventListener('keydown', dismiss);
         document.addEventListener('pointerdown', dismiss);
@@ -34,12 +216,19 @@ window.__ModuleLoader__.load({
       const total = state?.total;
       const latest = state?.turns.find(row => row.turn === state.latestTurn);
       const row = (label, value) => h('div', { className: 'local-costs-row', key: label }, h('span', null, label), h('strong', null, money(value)));
+      const compactMoney = v => '$' + v.toFixed(2);
+      const compact = daily ? `${compactMoney(daily.used)} / ${compactMoney(daily.total)}` : '—';
+      const tooltip = daily ? `${t('quota')}: ${t('spent')} ${quotaMoney(daily.used)} · ${t('limit')} ${quotaMoney(daily.total)} · ${t('remaining')} ${quotaMoney(daily.remaining)}` : t('costs');
       return h(React.Fragment, null,
         h('style', null, css),
-        h('details', { ref, className: 'local-costs', 'data-testid': 'model-cost-tracker' },
-          h('summary', { 'aria-label': t('costs'), title: t('costs') }, `${t('session')} ${money(total?.total, 2)} · ${t('turn')} ${money(latest?.total, 2)}`),
-          h('section', { className: 'local-costs-panel', 'aria-label': t('costs') },
-            h('h3', null, t('costs')), row(t('total'), total?.total), row(t('turn'), latest?.total),
+        h('details', { ref, className: 'local-costs', 'data-testid': 'model-cost-tracker', onToggle: event => setOpen(event.currentTarget.open) },
+          h('summary', { title: tooltip },
+            h('span', { className: 'local-costs-summary-part' }, `${t('turn')} ${money(latest?.total, 2)}`),
+            local && ' · ', local && h('span', { className: 'local-costs-summary-part' }, compact),
+          ),
+          open && h('section', { className: 'local-costs-panel', 'aria-label': t('costs') },
+            h('h3', null, t('recorded')), row(t('total'), total?.total), row(t('turn'), latest?.total),
+            h('hr'), h(KQuota, { quota, t }),
             h('hr'), h('h3', null, t('history')),
             h('div', { className: 'local-costs-turns' }, state?.turns.length ? [...state.turns].reverse().map(turn => row(`${t('turnLabel')} ${turn.turn} · ${turn.requests} ${t('requests')}`, turn.total)) : h('span', null, t('empty'))),
           ),
@@ -48,17 +237,21 @@ window.__ModuleLoader__.load({
     }
     Object.assign(en, {
       guardTitle: 'Cost Guard paused this request', guardStep: 'Step', guardModel: 'Model', guardModelChange: 'Model changed: ',
-      guardSpend: 'Turn spend', guardTokens: 'tokens', guardCache: 'Last request cache hit / prompt tokens', guardNA: 'N/A',
-      'guard-turn_limit': 'Turn spend has reached $1.00',
-      'guard-zero_cache': 'Previous request had no cache hits on ≥5,000 prompt tokens',
+      guardSpend: 'Turn spend', guardRequest: 'Last request',
+      'guard-turn_limit': 'Turn spend reached $5.00',
+      'guard-request_limit': 'Last request exceeded $1.00',
+      'guard-costly_pair': 'Two consecutive requests exceeded $0.20 each',
+      'guard-zero_cache': 'Two confirmed cache misses within 12 hours',
       'guard-allow': 'Allow this step', 'guard-allow-turn': 'Allow rest of turn', 'guard-deny': 'Deny & stop',
       guardError: 'Could not submit your decision. Try again if the request is still pending.',
     });
     Object.assign(zh, {
       guardTitle: '费用保护已暂停此请求', guardStep: '步骤', guardModel: '模型', guardModelChange: '模型已切换：',
-      guardSpend: '本轮费用', guardTokens: '令牌', guardCache: '上次请求的缓存命中率 / 提示令牌数', guardNA: '不适用',
-      'guard-turn_limit': '本轮费用已达 $1.00',
-      'guard-zero_cache': '上次请求至少有 5,000 个提示令牌，但未命中缓存',
+      guardSpend: '本轮费用', guardRequest: '上次请求',
+      'guard-turn_limit': '本轮费用已达 $5.00',
+      'guard-request_limit': '上次请求费用超过 $1.00',
+      'guard-costly_pair': '连续两次请求费用均超过 $0.20',
+      'guard-zero_cache': '12 小时内连续两次确认未命中缓存',
       'guard-allow': '允许此步骤', 'guard-allow-turn': '允许本轮剩余步骤', 'guard-deny': '拒绝并停止',
       guardError: '无法提交决定。如果请求仍在等待，请重试。',
     });
@@ -117,7 +310,7 @@ window.__ModuleLoader__.load({
         prompt.modelChange && h('div', null, `${label('guardModelChange')}${prompt.modelChange.from} → ${prompt.modelChange.to}`),
         h('dl', { className: 'local-cost-guard-metrics' },
           metric('guardSpend', `${money(prompt.turnSpendUsd, 4)} / ${money(prompt.turnLimitUsd, 2)}`),
-          metric('guardCache', prompt.lastCacheHitRate == null ? label('guardNA') : `${(prompt.lastCacheHitRate * 100).toFixed(1)}%${prompt.lastPromptTokens == null ? '' : ` · ${prompt.lastPromptTokens.toLocaleString()} ${label('guardTokens')}`}`)),
+          prompt.lastRequestUsd != null && metric('guardRequest', money(prompt.lastRequestUsd, 4))),
         h('div', { className: 'local-cost-guard-actions' }, ['allow', 'allow-turn', 'deny'].map(decision => h('button', {
           key: decision, type: 'button', disabled: busy, 'data-decision': decision, onClick: () => submit(decision),
         }, label(`guard-${decision}`)))),

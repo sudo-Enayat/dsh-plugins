@@ -71,6 +71,14 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(receipt['requestId'], request_id)
         self.assertEqual(self.get(request_id), receipt)
 
+    def test_cache_zero_requires_explicit_value(self):
+        for v in (None, False, -1, 'invalid', 0, 32):
+            receipt = self.get(self.send({'input_tokens':100,'cost':0.01,'input_tokens_details':{'cached_tokens':v}}))
+            if type(v) is int and v >= 0:
+                self.assertEqual(receipt['cacheReadTokens'], v)
+            else:
+                self.assertNotIn('cacheReadTokens', receipt)
+
     def test_missing_vs_zero(self):
         request_id = self.send({'input_tokens':1000})
         with self.assertRaises(HTTPError) as error:

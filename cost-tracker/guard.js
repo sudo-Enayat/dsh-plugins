@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { tokenUsage } from './pricing.js';
 
-export const TURN_LIMIT_USD = 1;
+export const TURN_LIMIT_USD = 5;
+const CACHE_WINDOW = 12 * 60 * 60 * 1000;
 const API = '/api/local-cost-guard';
 const decisions = new Set(['allow', 'allow-turn', 'deny']);
 const positiveInt = value => Number.isInteger(value) && value > 0 ? value : undefined;
 const nonnegative = value => Number.isFinite(value) && value >= 0 ? value : 0;
 // Billing receipts can carry nanodollars. Ignore only floating-point noise far below one nanodollar.
-const reachesTurnLimit = usd => usd >= TURN_LIMIT_USD - Number.EPSILON * 4;
+const reachesTurnLimit = usd => Math.round(usd * 1e9) >= TURN_LIMIT_USD * 1e9;
 
 function optionalService(ctx, name) {
   try { return ctx.get?.(name) ?? ctx[name]; } catch { return undefined; }
@@ -77,40 +77,43 @@ export function createCostGuard(ctx, projectionHandle) {
     const turnSpendUsd = Math.max(state.spend.get(turn) ?? 0, nonnegative(projectedRow?.total));
     state.spend.set(turn, turnSpendUsd);
 
-    const call = { sessionId, turn, step, model, state };
+    const call = { sessionId, turn, step, model, provider: options.provider, state };
     if (state.allowedTurn === turn) return call;
     const previous = state.previous;
     const modelChange = previous?.model && previous.model !== model ? { from: previous.model, to: model } : undefined;
     const reasons = [];
     if (reachesTurnLimit(turnSpendUsd)) reasons.push('turn_limit');
-    if ((turn > 1 || step > 1) && previous?.zeroCache && !previous.acknowledged) {
-      call.zeroCacheEvent = previous;
-      reasons.push('zero_cache');
+    if (previous && !previous.acknowledged) {
+      if (previous.cost > 1) reasons.push('request_limit');
+      if (previous.costlyPair) reasons.push('costly_pair');
+      if (previous.missPair && Date.now() - previous.at <= CACHE_WINDOW &&
+          previous.provider === options.provider && previous.model === model) reasons.push('zero_cache');
+      if (reasons.length) call.event = previous;
     }
     if (reasons.length) call.prompt = {
       id: randomUUID(), sessionId, turn, step, model, reasons,
       ...(modelChange && { modelChange }),
       turnSpendUsd, turnLimitUsd: TURN_LIMIT_USD,
-      lastCacheHitRate: previous?.cacheHitRate ?? null,
-      lastPromptTokens: previous?.promptTokens ?? null,
+      lastRequestUsd: previous?.cost ?? null,
     };
     return call;
   }
 
   function complete(call, usage, receipt) {
     if (!call || disposed) return;
-    const { state, turn, model } = call;
-    const totalUsd = nonnegative(receipt?.totalUsd);
-    state.spend.set(turn, (state.spend.get(turn) ?? 0) + totalUsd);
-    const { inputTokens, cacheReadTokens, cacheWriteTokens } = tokenUsage(usage);
-    // Adapter buckets are disjoint. Do not use usage.totalTokens (which includes output).
-    const totalInputTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+    const { state, turn, model, provider } = call;
+    const cost = Number.isFinite(receipt?.totalUsd) && receipt.totalUsd >= 0 ? receipt.totalUsd : null;
+    state.spend.set(turn, (state.spend.get(turn) ?? 0) + (cost ?? 0));
+    const prior = state.previous;
+    const at = Date.now();
+    const miss = usage?.cacheReadTokens === 0 &&
+      (nonnegative(usage.inputTokens) + nonnegative(usage.cacheWriteTokens) > 0);
     state.previous = {
-      model,
-      promptTokens: usage ? totalInputTokens : null,
-      cacheHitRate: usage ? (totalInputTokens > 0 ? cacheReadTokens / totalInputTokens : 0) : null,
-      zeroCache: cacheReadTokens === 0 && totalInputTokens >= 5000,
-      acknowledged: false,
+      model, provider, at, cost, miss,
+      costlyPair: cost > .2 && prior?.cost > .2,
+      missPair: turn > 1 && miss && prior?.miss && model === prior.model && provider === prior.provider &&
+        at >= prior.at && at - prior.at <= CACHE_WINDOW,
+      acknowledged: state.allowedTurn === turn,
     };
   }
 
@@ -124,7 +127,7 @@ export function createCostGuard(ctx, projectionHandle) {
         if (!pending.delete(prompt.id)) return;
         signal?.removeEventListener('abort', abort);
         if (decision === 'allow' || decision === 'allow-turn') {
-          if (call.zeroCacheEvent) call.zeroCacheEvent.acknowledged = true;
+          if (call.event) call.event.acknowledged = true;
         }
         resolve(decision);
         if (announce) broadcast(call.sessionId);

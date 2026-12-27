@@ -10,7 +10,7 @@ const ID = 'session-A';
 const MODEL = 'gpt-6.2-sol';
 const warm = { inputTokens: 1_000, cacheReadTokens: 8_000, cacheWriteTokens: 1_000 };
 const zero = { inputTokens: 4_900, cacheReadTokens: 0, cacheWriteTokens: 100 };
-const small = { ...zero, cacheWriteTokens: 99, outputTokens: 100_000, totalTokens: 105_000 };
+const small = { inputTokens: 1, cacheReadTokens: 0 };
 const requestOptions = props => Object.freeze({ sessionId: ID, provider: 'custom', model: MODEL, ...props });
 
 function setup() {
@@ -52,46 +52,61 @@ function collect(iterator) {
   })();
 }
 
-test('turn limit uses actual receipt spend and triggers at $1.00, even without usage', () => {
+test('turn limit uses actual receipt spend and triggers at $5.00, even without usage', () => {
   const s = setup();
-  s.complete(warm, .90);
+  for (let i = 0; i < 4; i++) s.complete(warm, 1);
   s.setPosition(1, 2);
-  assert.deepEqual(reasons(s.begin()), []);
+  s.complete(warm, .90);
   s.complete(warm, .099999999);
   assert.deepEqual(reasons(s.begin()), [], 'one nanodollar below the limit');
-  s.complete(warm, .000000001);
+  s.complete(undefined, .000000001);
   const prompt = s.begin().prompt;
   assert.deepEqual(prompt.reasons, ['turn_limit']);
-  assert.equal(prompt.turnSpendUsd, 1);
-  assert.equal(prompt.turnLimitUsd, 1);
-  assert.equal(prompt.lastCacheHitRate, .8);
-  assert.equal(prompt.lastPromptTokens, 10_000);
-  const exact = setup();
-  exact.complete(undefined, 1);
-  assert.deepEqual(reasons(exact.begin()), ['turn_limit']);
-  assert.equal(exact.begin().prompt.lastCacheHitRate, null);
-  assert.equal(exact.begin().prompt.lastPromptTokens, null);
+  assert.equal(prompt.turnSpendUsd, 5);
+  assert.equal(prompt.turnLimitUsd, 5);
+  assert.equal(prompt.lastRequestUsd, .000000001);
+  assert.equal('lastCacheHitRate' in prompt, false);
+  assert.equal('lastPromptTokens' in prompt, false);
   const fractions = setup();
-  for (let i = 0; i < 10; i++) fractions.complete(warm, .1);
+  for (let i = 0; i < 50; i++) fractions.complete(warm, .1);
   assert.deepEqual(reasons(fractions.begin()), ['turn_limit']);
+});
+
+test('request limit is strictly over $1, and costly pairs need two consecutive known costs strictly over $0.20', () => {
+  const s = setup();
+  s.complete(undefined, 1);
+  assert.deepEqual(reasons(s.begin()), [], 'exactly $1 is not over the request limit');
+  s.complete(warm, .20);
+  assert.deepEqual(reasons(s.begin()), [], 'exactly $0.20 breaks the pair');
+  s.complete(warm, .200000001);
+  assert.deepEqual(reasons(s.begin()), []);
+  s.guard.complete(s.begin(), warm, { totalUsd: undefined });
+  s.complete(warm, .21);
+  assert.deepEqual(reasons(s.begin()), [], 'unknown cost breaks the pair');
+  s.complete(warm, .21);
+  assert.deepEqual(reasons(s.begin()), ['costly_pair']);
+  s.complete(undefined, 1.000000001);
+  assert.deepEqual(reasons(s.begin()), ['request_limit', 'costly_pair']);
+  assert.equal(s.begin().prompt.lastRequestUsd, 1.000000001);
 });
 
 test('projection sync restores spend after restart, only replaces memory with higher spend, and never enforces a session cap', () => {
   const s = setup();
   s.setBoundary({});
-  s.setProjection({ latestTurn: 7, turns: [{ turn: 7, total: 1, requests: 4 }], total: { total: 100 } });
+  s.setProjection({ latestTurn: 7, turns: [{ turn: 7, total: 5, requests: 4 }], total: { total: 100 } });
   const call = s.begin();
   assert.equal(call.turn, 7);
   assert.equal(call.step, 5);
-  assert.equal(call.prompt.turnSpendUsd, 1);
+  assert.equal(call.prompt.turnSpendUsd, 5);
+  assert.equal(call.prompt.lastRequestUsd, null);
   assert.deepEqual(reasons(call), ['turn_limit']);
   s.guard.complete(call, warm, { totalUsd: .125 });
-  assert.equal(s.begin().prompt.turnSpendUsd, 1.125);
-  s.setProjection({ latestTurn: 7, turns: [{ turn: 7, total: 1.25, requests: 8 }], total: { total: 100 } });
-  assert.equal(s.begin().prompt.turnSpendUsd, 1.25);
+  assert.equal(s.begin().prompt.turnSpendUsd, 5.125);
+  s.setProjection({ latestTurn: 7, turns: [{ turn: 7, total: 5.25, requests: 8 }], total: { total: 100 } });
+  assert.equal(s.begin().prompt.turnSpendUsd, 5.25);
   s.setProjection({ latestTurn: 7, turns: [{ turn: 7, total: .50 }], total: { total: 100 } });
-  assert.equal(s.begin().prompt.turnSpendUsd, 1.25);
-  s.setProjection({ latestTurn: 8, turns: [{ turn: 7, total: 1.25 }], total: { total: 100 } });
+  assert.equal(s.begin().prompt.turnSpendUsd, 5.25);
+  s.setProjection({ latestTurn: 8, turns: [{ turn: 7, total: 5.25 }], total: { total: 100 } });
   assert.deepEqual(reasons(s.begin()), []);
 });
 
@@ -114,85 +129,120 @@ test('turn/step uses the event sequence (including 0), then open turn, last turn
   assert.equal(fallback.begin({ model: MODEL }), undefined);
 });
 
-test('zero cache requires ≥5,000 prompt tokens and turn >1 or step >1; acknowledge each event independently', async () => {
+test('zero cache needs two misses, the second completed after turn 1; allow acknowledges each event independently', async () => {
   const s = setup();
   s.complete(zero);
-  assert.deepEqual(reasons(s.begin()), [], 'turn 1 step 1 does not trigger');
   s.setPosition(1, 2);
+  s.complete(zero);
+  assert.deepEqual(reasons(s.begin()), [], 'two misses in turn 1 do not trigger');
+  s.setPosition(2, 1);
+  assert.deepEqual(reasons(s.begin()), [], 'moving to turn 2 does not change the turn of the second miss');
+  s.complete(small);
   const redFlag = s.begin();
-  assert.deepEqual(reasons(redFlag), ['zero_cache']);
-  assert.equal(redFlag.prompt.lastCacheHitRate, 0);
-  assert.equal(redFlag.prompt.lastPromptTokens, 5_000);
+  assert.deepEqual(reasons(redFlag), ['zero_cache'], 'even one prompt token qualifies');
   assert.deepEqual(reasons(s.begin({ sessionId: 'other' })), [], 'the event belongs to this session');
   await decide(s.guard, redFlag, 'deny');
   assert.deepEqual(reasons(s.begin()), ['zero_cache'], 'denying does not acknowledge it');
   await decide(s.guard, s.begin(), 'allow');
   assert.deepEqual(reasons(s.begin()), [], 'allow acknowledges even before another request completes');
   s.complete(zero);
-  s.setPosition(2, 1);
-  assert.deepEqual(reasons(s.begin()), ['zero_cache'], 'a new qualifying event triggers at turn 2 step 1');
-  s.complete(small);
-  assert.deepEqual(reasons(s.begin()), [], '4,999 input tokens despite large output');
-  s.complete({ ...zero, cacheReadTokens: 1 });
-  assert.deepEqual(reasons(s.begin()), [], 'even one cache-read token prevents the red flag');
+  assert.deepEqual(reasons(s.begin()), ['zero_cache'], 'a new qualifying pair can use the acknowledged event as its first miss');
 });
 
-test('model change still prompts and includes previous and current models', () => {
+test('zero cache requires consecutive explicit misses with positive prompt tokens and matching model and provider', () => {
+  for (const [why, usage, options] of [
+    ['usage is missing', undefined],
+    ['cache-read tokens are omitted', { inputTokens: 5_000 }],
+    ['there is one cache-read token', { ...zero, cacheReadTokens: 1 }],
+    ['there are only output tokens', { cacheReadTokens: 0, outputTokens: 100_000, totalTokens: 100_000 }],
+    ['model changes', zero, { model: 'anthropic/claude-sonnet-4' }],
+    ['provider changes', zero, { provider: 'different' }],
+  ]) {
+    const s = setup();
+    s.setPosition(2, 1);
+    s.complete(zero);
+    assert.deepEqual(reasons(s.begin()), [], 'a single miss never triggers');
+    s.complete(usage, 0, options);
+    assert.deepEqual(reasons(s.begin(options)), [], why);
+  }
+});
+
+test('zero cache accepts misses exactly 12 hours apart but not farther apart', t => {
+  const start = Date.UTC(2026, 0, 1);
+  const windowMs = 12 * 60 * 60 * 1000;
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  for (const [elapsed, expected] of [[windowMs, ['zero_cache']], [windowMs + 1, []]]) {
+    const s = setup();
+    now = start;
+    s.complete(zero);
+    now += elapsed;
+    s.setPosition(2, 1);
+    s.complete(small);
+    assert.deepEqual(reasons(s.begin()), expected, `misses ${elapsed}ms apart`);
+  }
+});
+
+test('a prompt after a model change includes previous and current models', () => {
   const s = setup();
-  s.complete(zero);
+  s.complete(warm, 1.01);
   s.setPosition(2, 1);
   const call = s.begin({ model: 'anthropic/claude-sonnet-4' });
-  assert.deepEqual(reasons(call), ['zero_cache']);
+  assert.deepEqual(reasons(call), ['request_limit']);
   assert.deepEqual(call.prompt.modelChange, { from: MODEL, to: 'anthropic/claude-sonnet-4' });
 });
 
-test('at least 200k or 500k warm-cache prompt tokens do not trigger below $1.00', async () => {
+test('200k or 500k warm-cache prompt tokens do not trigger when costs stay below the guard limits', async () => {
   const s = setup();
   // The old heuristic counted four characters per token. Supply both a large
   // request body and corresponding upstream usage, not just a large response.
   for (const promptTokens of [200_000, 500_000]) {
     const options = { model: 'claude-opus-4', system: 'x'.repeat(promptTokens * 4) };
     const warmUsage = { inputTokens: promptTokens / 5, cacheReadTokens: promptTokens * 4 / 5 };
-    s.complete(warmUsage, .49, options);
+    s.complete(warmUsage, .19, options);
     s.setPosition(1, 2);
     const call = s.begin(options);
-    assert.deepEqual(reasons(call), [], `${promptTokens} tokens with warm cache and < $1.00`);
+    assert.deepEqual(reasons(call), [], `${promptTokens} tokens with warm cache and low cost`);
     assert.equal(await s.guard.wait(call), 'allow');
   }
 });
 
-test('large input, cold cache, and model changes alone do not pause requests', () => {
+test('large input, a single cold-cache request, and model changes alone do not pause requests', () => {
   const s = setup();
   const options = { model: 'claude-opus-4', system: 'x'.repeat(2_000_000) };
   assert.deepEqual(reasons(s.begin(options)), [], 'no previous request');
-  s.complete(small, .99);
+  s.complete(zero, .99);
   s.setPosition(2, 1);
-  assert.deepEqual(reasons(s.begin(options)), [], 'different model; last zero read was below 5,000 prompt tokens');
+  assert.deepEqual(reasons(s.begin(options)), [], 'only one miss and no cost limit reached');
 });
 
-test('allow is single-request; allow-turn clears existing same-turn prompts, resets in a different turn and acknowledges zero cache', async () => {
+test('allow acknowledges event reasons but not turn limit; allow-turn clears same-turn prompts and resets in a different turn', async () => {
   const s = setup();
-  s.complete(zero, 1);
-  await decide(s.guard, s.begin(), 'allow');
-  assert.deepEqual(reasons(s.begin()), ['turn_limit']);
-  s.setPosition(1, 2);
+  s.setPosition(2, 1);
+  s.complete(zero, 3);
+  s.setPosition(2, 2);
+  s.complete(zero, 2);
   const first = s.begin();
+  assert.deepEqual(reasons(first), ['turn_limit', 'request_limit', 'costly_pair', 'zero_cache']);
+  await decide(s.guard, first, 'allow');
+  assert.deepEqual(reasons(s.begin()), ['turn_limit']);
+  s.complete(zero, 1.01);
   const second = s.begin();
-  assert.deepEqual(reasons(first), ['turn_limit', 'zero_cache']);
-  const another = s.guard.wait(second);
-  await decide(s.guard, first, 'allow-turn');
+  assert.deepEqual(reasons(second), ['turn_limit', 'request_limit', 'costly_pair', 'zero_cache']);
+  const another = s.guard.wait(s.begin());
+  await decide(s.guard, second, 'allow-turn');
   assert.equal(await another, 'allow-turn');
   assert.deepEqual(s.guard.snapshot().pending, []);
   assert.deepEqual(reasons(s.begin()), []);
-  s.setPosition(2, 1);
-  assert.deepEqual(reasons(s.begin()), [], 'no repeat for the acknowledged zero-cache event');
-  s.complete(warm, 1);
-  assert.deepEqual(reasons(s.begin()), ['turn_limit'], 'turn approval does not carry over');
+  s.setPosition(3, 1);
+  assert.deepEqual(reasons(s.begin()), [], 'no repeat for the acknowledged event');
+  s.complete(warm, 1.01);
+  assert.ok(reasons(s.begin()).includes('request_limit'), 'turn approval does not carry over');
 });
 
 test('AbortSignal rejects pre-aborted and waiting requests without leaking prompts or listeners; dispose also settles waiters', async () => {
   const { guard, begin, complete } = setup();
-  complete(warm, 1);
+  complete(warm, 5);
   const captures = [];
   guard.subscribe(ID, value => captures.push(value.pending.length));
   const pre = AbortSignal.abort();
@@ -215,7 +265,7 @@ test('AbortSignal rejects pre-aborted and waiting requests without leaking promp
 
 test('billing stops on deny and abort before invoking next; calls without a session bypass the guard', async () => {
   const s = setup();
-  s.complete(warm, 1);
+  s.complete(warm, 5);
   const handlers = {};
   registerBilling({ on: (name, fn) => { handlers[name] = fn; } }, s.guard);
   const stream = handlers['llm/stream'];
@@ -241,12 +291,14 @@ test('billing stops on deny and abort before invoking next; calls without a sess
 
 test('billing sends turn ID and captures terminal upstream receipt and last usage for the next request', async () => {
   const s = setup();
+  s.setPosition(4, 2);
+  s.complete(zero);
   s.setPosition(4, 3);
   const handlers = {};
   registerBilling({ on: (name, fn) => { handlers[name] = fn; } }, s.guard);
   const server = createServer((req, res) => {
     const requestId = req.url.split('/').at(-1);
-    res.end(JSON.stringify({ version: 1, currency: 'USD', source: 'upstream_reported', requestId, totalUsd: 1 }));
+    res.end(JSON.stringify({ version: 1, currency: 'USD', source: 'upstream_reported', requestId, totalUsd: 5, cacheReadTokens: 0 }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -260,8 +312,8 @@ test('billing sends turn ID and captures terminal upstream receipt and last usag
       yield { type: 'usage', usage: zero };
       yield { type: 'finish', reason: { kind: 'stop' }, replayState: { response: { kind: 'test' } } };
     })()));
-    assert.equal(chunks.at(-1).replayState.response.localModelBilling.totalUsd, 1);
-    assert.deepEqual(reasons(s.begin()), ['turn_limit', 'zero_cache']);
+    assert.equal(chunks.at(-1).replayState.response.localModelBilling.totalUsd, 5);
+    assert.deepEqual(reasons(s.begin()), ['turn_limit', 'request_limit', 'zero_cache']);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -273,7 +325,8 @@ test('plugin waits for projection registration and uses optional Web injection i
     sessionProjections: { register({ key }) { assert.equal(key, 'localModelCosts'); return registration; } },
     effect(callback) { assert.equal(typeof callback(), 'function'); },
     on() { assert.ok(projectionReady); },
-    inject(deps) { assert.deepEqual(deps, ['webServer']); },
+    tools: { register(tool) { assert.equal(tool.name, 'get_k_budget'); } },
+    inject(deps) { assert.deepEqual(deps, deps.length === 1 ? ['webServer'] : ['connection', 'webServer']); },
   };
   const applying = apply(ctx);
   projectionReady = true;
@@ -334,10 +387,10 @@ test('HTTP pending, filtered live SSE, valid decisions, origin and size validati
       return JSON.parse(frame.split('\n')[1].slice(6));
     }
     assert.deepEqual(await readSnapshot(), { pending: [] });
-    s.complete(warm, 1, { sessionId: 'other' });
+    s.complete(warm, 5, { sessionId: 'other' });
     const other = s.begin({ sessionId: 'other' });
     const otherWaiting = s.guard.wait(other);
-    s.complete(warm, 1);
+    s.complete(warm, 5);
     const call = s.begin();
     const waiting = s.guard.wait(call);
     const { id } = call.prompt;

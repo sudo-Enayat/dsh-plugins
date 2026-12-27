@@ -84,7 +84,11 @@ export function registerBilling(ctx, guard) {
           const receipt = (call.baseURL ? await readReceipt(call.baseURL, call.requestId) : null)
             ?? (validReceipt(embedded, call.requestId) ? embedded : null);
           if (receipt && receipt !== embedded) chunk = withReceipt(chunk, receipt);
-          guard?.complete(guardCall, usage, receipt);
+          // The legacy notebook normalizes absent cache metadata to zero.
+          // Only a raw receipt can confirm a zero on this route.
+          const observed = call.baseURL && usage && !(usage.cacheReadTokens > 0)
+            ? { ...usage, cacheReadTokens: receipt?.cacheReadTokens === 0 ? 0 : undefined } : usage;
+          guard?.complete(guardCall, observed, receipt);
         }
         yield chunk;
       }

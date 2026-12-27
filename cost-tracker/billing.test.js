@@ -39,6 +39,27 @@ test('reader requests bounded same-origin endpoint and rejects malformed/mismatc
   assert.equal(await readReceipt('https://example/v1', 'a', async () => new Response('x'.repeat(4097))), null);
   assert.equal(await readReceipt('https://example/v1', 'a', async () => new Response('{}', { status: 404 })), null);
 });
+test('ambiguous proxy zero is unknown; raw evidence restores a miss even if adapter omits zero', async t => {
+  const handlers = {}, observed = [];
+  registerBilling({ on(name, cb) { handlers[name] = cb; } }, {
+    begin: () => ({}), wait: () => 'allow', complete: (_, usage) => observed.push(usage.cacheReadTokens),
+  });
+  let evidence;
+  t.mock.method(globalThis, 'fetch', async url => new Response(JSON.stringify({
+    ...receipt(url.pathname.split('/').at(-1)), cacheReadTokens: evidence,
+  })));
+  const options = {sessionId:'probe', model:'test', provider:'custom'};
+  for (const [reported, raw] of [[0,undefined], [0,0], [undefined,0], [14,14], [0,15]]) {
+    evidence = raw;
+    const next = () => (async function* () {
+      handlers['llm-pi-ai/request-headers']({...options,baseURL:'https://example.invalid/v1'},new Headers(),()=>new Headers());
+      yield {type:'usage',usage:{inputTokens:100,cacheReadTokens:reported}};
+      yield {type:'finish',reason:{kind:'stop'}};
+    })();
+    for await (const _ of handlers['llm/stream'](options,next)) { /* consume */ }
+  }
+  assert.deepEqual(observed,[undefined,0,0,14,undefined]);
+});
 test('middleware correlates concurrent streams through async header preparation without cross-talk', async () => {
   const handlers = {};
   const ctx = { on(name, fn) { handlers[name] = fn; } };

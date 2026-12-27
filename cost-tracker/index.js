@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { initialState, foldCost } from './pricing.js';
 import { registerBilling } from './billing.js';
 import { createCostGuard, registerGuardRoutes } from './guard.js';
-export const inject = ['sessionProjections'];
+import { registerBudget } from './budget.js';
+export const inject = ['sessionProjections', 'tools'];
 export async function apply(ctx) {
   const money = z.number().finite().nonnegative();
   const totals = z.object({ input: money, output: money, cacheRead: money, cacheWrite: money, total: money, requests: money, unavailable: money, unpricedWriteTokens: money,
@@ -18,4 +19,5 @@ export async function apply(ctx) {
   ctx.effect(() => () => guard.dispose());
   registerBilling(ctx, guard);
   registerGuardRoutes(ctx, guard);
+  registerBudget(ctx);
 }

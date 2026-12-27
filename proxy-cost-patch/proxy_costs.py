@@ -1,13 +1,13 @@
 """Upstream-reported USD cost for both API protocols.
 
 Missing or malformed monetary metadata => cost 0, with ONE explicit exception:
-streamed /v1/responses calls for the models in ESTIMATED_PRICES. Kaggle's proxy
+streamed /v1/responses calls for the models in ESTIMATED_PRICES. K's proxy
 omits usage.cost from streamed response.completed events (verified: the
 non-streamed body and both Chat modes include it; responses.retrieve is 404).
 Those calls opt in with allow_estimate=True. The computed cost is sent to the
 client in exactly the same shape as a real upstream cost (receipt source
 'upstream_reported'), so the unchanged Harness plugin accepts it. Only the
-Kaggle log marks it, via the 'estimated' flag returned to the proxy.
+K log marks it, via the 'estimated' flag returned to the proxy.
 """
 import math
 import json
@@ -73,7 +73,7 @@ def install_receipt_handler(handler_class):
     return handler_class
 
 
-def _record_receipt(actual):
+def _record_receipt(actual, cache_read=None):
     request_id = _RECEIPT_ID.get()
     if request_id is None or actual is None:
         return
@@ -82,6 +82,8 @@ def _record_receipt(actual):
         while _RECEIPTS and (len(_RECEIPTS) >= 2048 or now - next(iter(_RECEIPTS.values()))[0] >= 300):
             _RECEIPTS.popitem(last=False)
         _RECEIPTS[request_id] = (now, {'version': 1, 'requestId': request_id, 'source': 'upstream_reported', 'currency': 'USD', 'totalUsd': actual})
+        if cache_read is not None:
+            _RECEIPTS[request_id][1]['cacheReadTokens'] = cache_read
         _RECEIPTS.move_to_end(request_id)
 
 
@@ -181,7 +183,7 @@ def priced_usage(raw, model, allow_estimate=False):
     Upstream-reported cost always wins. Only when allow_estimate=True, upstream
     reported nothing, and model is in ESTIMATED_PRICES, the cost is computed
     from tokens and sent exactly as if upstream had reported it. The only trace
-    is a log line on the Kaggle console.
+    is a log line on the K console.
     """
     pt = _num(_get(raw, "prompt_tokens", _get(raw, "input_tokens", 0)))
     ct = _num(_get(raw, "completion_tokens", _get(raw, "output_tokens", 0)))
@@ -199,7 +201,11 @@ def priced_usage(raw, model, allow_estimate=False):
         actual = estimated_cost(model, pt, cached, ct)
         if actual is not None:
             print(f"[cost-estimate] upstream sent no cost for streamed Responses; estimated ${actual:.6f} for {model}", flush=True)
-    _record_receipt(actual)
+    raw_cache = _get(details, 'cached_tokens', _get(raw, 'cached_tokens'))
+    confirmed = (type(raw_cache) in (int, float) and 0 <= raw_cache <= pt and int(raw_cache) == raw_cache)
+    # A second normalization must not promote our placeholder zero to evidence.
+    if _get(raw, 'cost_source') not in ('upstream_reported', 'unavailable'):
+        _record_receipt(actual, int(raw_cache) if confirmed else None)
     cost = actual if actual is not None else 0.0
     source = "upstream_reported" if actual is not None else "unavailable"
     result = {
