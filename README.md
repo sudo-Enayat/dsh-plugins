@@ -8,6 +8,7 @@ Collection of custom [DeepSeek Harness](https://github.com/deepseek-ai) profile 
 
 - **Bundle name:** `@local/model-cost-tracker`
 - **What it does:** Shows run and session costs, K quota, and interactive Cost Guard alerts.
+- **v2.1:** fixes the quota panel on DSH 0.4 and adds an optional Deepy mascot above the composer (see the plugin README).
 - **Install and configure:** See the [quick start](./cost-tracker/README.md), including an agent-ready setup prompt.
 
 ### 2. Preserve Prompt Caching (`no-tool-result-pruner/`)

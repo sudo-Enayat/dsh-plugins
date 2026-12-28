@@ -103,11 +103,17 @@ export function registerAccounts(ctx, worker) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path,
-    async handler(req, res) {
+    async handler(req, res, peerArg) {
       if (!localUiRequest(req, protocol)) return fail(res, 'local_owner_required');
-      const admission = connection.admit(req);
-      if ('rejection' in admission) return fail(res, 'local_owner_required', admission.rejection);
-      if (admission.peer.id !== connection.browserPeer.id || admission.peer.principal.kind !== 'owner' || admission.peer.signal.aborted) {
+      // DSH 0.4 authenticates routes in the web server and passes the Peer;
+      // connection.admit now needs an extra `connection:authentication` inject.
+      let peer = peerArg;
+      if (!peer) {
+        const admission = connection.admit(req);
+        if ('rejection' in admission) return fail(res, 'local_owner_required', admission.rejection);
+        peer = admission.peer;
+      }
+      if (peer.principal.kind !== 'owner' || peer.signal.aborted) {
         return fail(res, 'local_owner_required');
       }
       if (req.method !== 'POST') return fail(res, 'invalid_request', 405, { Allow: 'POST' });

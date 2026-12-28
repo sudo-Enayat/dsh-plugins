@@ -1,6 +1,6 @@
 {
   "name": "@local/model-cost-tracker",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Session receipts, Cost Guard and shared K daily budget alerts",
   "private": true,
   "type": "module",
@@ -24,7 +24,9 @@
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "deepy/LICENSE",
+    "deepy/README.md"
   ],
   "dependencies": {
     "zod": "4.6.7"

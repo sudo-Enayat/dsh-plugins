@@ -36,3 +36,13 @@ Cost Guard can pause the **next** request when the last request exceeded $1, the
 node --test --test-isolation=none accounts.test.js billing.test.js budget.test.js guard.test.js integration.test.js pricing.test.js
 python -B -m unittest test_budget.py
 ```
+
+## Deepy mascot (optional)
+
+v2.1 can show the Deepy pixel whale above the composer. The artwork is not included; fetch it from the original source and rebuild, then reload the plugin:
+
+```bash
+cd cost-tracker
+python deepy/fetch_sheets.py
+python deepy/build.py
+```

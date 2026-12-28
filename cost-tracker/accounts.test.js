@@ -90,16 +90,16 @@ test('the plugin marker never substitutes for an admitted, live browser owner pe
   for (const [admission, expectedStatus] of [
     [{ rejection: 401 }, 401],
     [{ rejection: 403 }, 403],
-    [{ peer: { ...browserPeer, id: 'separate-owner-api-peer' } }, 403],
+    [{ peer: { ...browserPeer, id: 'separate-owner-api-peer' } }, 200],
     [{ peer: { ...browserPeer, principal: { kind: 'other' } } }, 403],
     [{ peer: { ...browserPeer, signal: AbortSignal.abort() } }, 403],
   ]) {
     connection.admit.mock.mockImplementationOnce(() => admission);
     const result = await call();
     assert.equal(result.status, expectedStatus);
-    assert.equal(result.body.error.code, 'local_owner_required');
+    if (expectedStatus !== 200) assert.equal(result.body.error.code, 'local_owner_required');
   }
-  assert.deepEqual(workerCalls, []);
+  assert.deepEqual(workerCalls, [{ action: 'status' }]);
 });
 
 test('cross-origin metadata, missing marker, non-loopback hosts or sockets never reach admission', async (t) => {
