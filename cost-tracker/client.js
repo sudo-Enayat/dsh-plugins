@@ -35,25 +35,38 @@ function applyDeepy(ctx, require) {
         const timer = setTimeout(() => setReaction(null), delay);
         return () => clearTimeout(timer);
       }, [reaction]);
+      const asleep = useRef(false);
       useEffect(() => {
+        // Idle extras keep coming every 20-40 s (upstream EXTRA_MIN_MS/EXTRA_SPAN_MS); input never resets them.
         setIdle('idle');
+        asleep.current = false;
         if (pose !== 'idle') return;
-        let extraTimer, sleeping = false;
-        const extra = setTimeout(() => {
-          if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-          const key = Math.random() < 0.5 ? 'idle-look' : 'idle-spout';
-          setIdle(key);
-          extraTimer = setTimeout(() => setIdle('idle'), sheets[key].frames * 50);
-        }, 20000 + Math.random() * 20000);
-        const sleep = setTimeout(() => { sleeping = true; setIdle('sleeping'); }, 60000);
+        let extra, back;
+        const schedule = () => {
+          extra = setTimeout(() => {
+            if (!asleep.current && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const key = Math.random() < 0.5 ? 'idle-look' : 'idle-spout';
+              setIdle(key);
+              back = setTimeout(() => { if (!asleep.current) setIdle('idle'); }, sheets[key].frames * 50);
+            }
+            schedule();
+          }, 20000 + Math.random() * 20000);
+        };
+        schedule();
+        return () => { clearTimeout(extra); clearTimeout(back); };
+      }, [pose]);
+      useEffect(() => {
+        // Input only pushes back the 60 s doze (upstream SLEEP_AFTER_MS) and wakes a sleeping Deepy.
+        if (pose !== 'idle') return;
+        const sleep = setTimeout(() => { asleep.current = true; setIdle('sleeping'); }, 60000);
         const onActivity = () => {
-          if (sleeping) { sleeping = false; setReaction('waking'); }
+          if (asleep.current) { asleep.current = false; setIdle('idle'); setReaction('waking'); }
           setActivity(value => value + 1);
         };
         window.addEventListener('keydown', onActivity);
         window.addEventListener('pointerdown', onActivity);
         return () => {
-          clearTimeout(extra); clearTimeout(extraTimer); clearTimeout(sleep);
+          clearTimeout(sleep);
           window.removeEventListener('keydown', onActivity);
           window.removeEventListener('pointerdown', onActivity);
         };
